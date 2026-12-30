@@ -3,5 +3,6 @@
   "fail_closed": true,
   "transcribe_audio": true,
   "allowed_jids": [],
-  "labels": {}
+  "labels": {},
+  "aliases": {}
 }

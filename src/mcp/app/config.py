@@ -65,11 +65,11 @@ class MCPConfig:
         )
 
 
-def load_allowlist_snapshot(config_dir: Path) -> tuple[set[str], dict[str, str]]:
-    """Read allowlist.json (:ro) for label enrichment and chat filtering."""
+def load_allowlist_snapshot(config_dir: Path) -> tuple[set[str], dict[str, str], dict[str, list[str]]]:
+    """Read allowlist.json (:ro) for label & alias enrichment and chat filtering."""
     path = config_dir / "allowlist.json"
     if not path.exists():
-        return set(), {}
+        return set(), {}, {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         allowed = {normalize_jid(j) for j in data.get("allowed_jids", [])}
@@ -79,7 +79,14 @@ def load_allowlist_snapshot(config_dir: Path) -> tuple[set[str], dict[str, str]]
             nk = normalize_jid(k)
             if nk and isinstance(v, str):
                 labels[nk] = v
-        return allowed, labels
+        aliases: dict[str, list[str]] = {}
+        for k, v in (data.get("aliases") or {}).items():
+            nk = normalize_jid(k)
+            if nk and isinstance(v, list):
+                cleaned = [str(item).strip() for item in v if str(item).strip()]
+                if cleaned:
+                    aliases[nk] = cleaned
+        return allowed, labels, aliases
     except Exception as exc:
         logger.warning("Could not parse %s: %s", path, exc)
-        return set(), {}
+        return set(), {}, {}

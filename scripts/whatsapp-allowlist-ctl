@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Restricted least-privilege allowlist & alias manager for Gollum-admin (agyadmin).
+
+Installed at /usr/local/sbin/whatsapp-allowlist-ctl (0755 root:root) and invoked via:
+  sudo -u geprieto /usr/local/sbin/whatsapp-allowlist-ctl <subcommand> ...
+
+Security invariants:
+  - Only touches /srv/whatsapp-mcp/config/allowlist.json (never DB, .env, or baileys_auth).
+  - Never invokes a shell or docker.
+  - Strict input validation on JIDs/phones, labels, and aliases.
+  - Atomic rename preserving 0640 permissions and wa-mcp-ro group so wa-bridge fs.watch
+    hot-reloads automatically (~250ms) and wa-mcp reads changes immediately.
+"""
+
+from __future__ import annotations
+
+import argparse
+import grp
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ALLOWLIST_PATH = Path("/srv/whatsapp-mcp/config/allowlist.json")
+RO_GROUP_NAME = "wa-mcp-ro"
+
+_RAW_PHONE_RE = re.compile(r"^\+?\d{6,20}$")
+_VALID_JID_RE = re.compile(r"^[0-9A-Za-z._-]{3,64}@(s\.whatsapp\.net|g\.us|lid)$")
+_MAX_LABEL_LEN = 120
+_MAX_ALIAS_LEN = 64
+_MAX_ALIASES_PER_CHAT = 25
+
+
+def normalize_and_validate_jid(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        raise ValueError("JID or phone number is required")
+    if _RAW_PHONE_RE.match(s):
+        return f"{s.lstrip('+')}@s.whatsapp.net"
+    if "@" not in s:
+        raise ValueError(f"Invalid JID or phone number: {raw!r}")
+    user, domain = s.split("@", 1)
+    domain = domain.lower()
+    if ":" in user:
+        user = user.split(":", 1)[0]
+    if domain == "c.us":
+        domain = "s.whatsapp.net"
+    norm = f"{user}@{domain}"
+    if not _VALID_JID_RE.match(norm):
+        raise ValueError(f"Invalid WhatsApp JID format: {raw!r}")
+    return norm
+
+
+def clean_text(value: str, max_len: int, field: str) -> str:
+    s = re.sub(r"[\r\n\t]+", " ", (value or "")).strip()
+    if not s:
+        raise ValueError(f"{field} must not be empty")
+    if len(s) > max_len:
+        raise ValueError(f"{field} exceeds {max_len} characters")
+    return s
+
+
+def parse_aliases(raw: str) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in (raw or "").split(","):
+        s = re.sub(r"[\r\n\t]+", " ", part).strip()
+        if not s:
+            continue
+        if len(s) > _MAX_ALIAS_LEN:
+            raise ValueError(f"Alias {s!r} exceeds {_MAX_ALIAS_LEN} characters")
+        key = s.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(s)
+    if len(out) > _MAX_ALIASES_PER_CHAT:
+        raise ValueError(f"Too many aliases (max {_MAX_ALIASES_PER_CHAT} per chat)")
+    return out
+
+
+def load_config() -> dict:
+    if not ALLOWLIST_PATH.exists():
+        return {
+            "version": 1,
+            "fail_closed": True,
+            "transcribe_audio": True,
+            "allowed_jids": [],
+            "labels": {},
+            "aliases": {},
+        }
+    data = json.loads(ALLOWLIST_PATH.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("allowlist.json root must be a JSON object")
+    return {
+        "version": int(data.get("version") or 1),
+        "fail_closed": True,
+        "transcribe_audio": data.get("transcribe_audio", True) is not False,
+        "allowed_jids": sorted({normalize_and_validate_jid(j) for j in (data.get("allowed_jids") or [])}),
+        "labels": dict(data.get("labels") or {}),
+        "aliases": dict(data.get("aliases") or {}),
+    }
+
+
+def save_config(cfg: dict) -> None:
+    ALLOWLIST_PATH.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix="allowlist.json.", suffix=".tmp", dir=str(ALLOWLIST_PATH.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o640)
+        try:
+            ro_gid = grp.getgrnam(RO_GROUP_NAME).gr_gid
+            os.chown(tmp_path, -1, ro_gid)
+        except (KeyError, PermissionError):
+            # Directory setgid (2750 geprieto:wa-mcp-ro) already sets group 1002
+            pass
+        os.replace(tmp_path, ALLOWLIST_PATH)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="whatsapp-allowlist-ctl",
+        description="Manage WhatsApp allowlist, labels, and aliases safely.",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_list = sub.add_parser("list", help="List all allowlisted JIDs, labels, and aliases")
+    p_list.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+
+    p_add = sub.add_parser("add", help="Whitelist (allowlist) a chat JID or phone number")
+    p_add.add_argument("jid", help="Canonical JID or phone digits (e.g. 56912345678)")
+    p_add.add_argument("--label", default=None, help="Optional display label")
+    p_add.add_argument("--aliases", default=None, help="Optional comma-separated aliases")
+
+    p_rm = sub.add_parser("remove", help="Remove a chat JID from the allowlist")
+    p_rm.add_argument("jid", help="Canonical JID or phone digits")
+
+    p_label = sub.add_parser("label", help="Set or update display label for an allowlisted chat")
+    p_label.add_argument("jid", help="Canonical JID or phone digits")
+    p_label.add_argument("label", help="New display label")
+
+    p_aadd = sub.add_parser("alias-add", help="Add one or more comma-separated aliases to a chat")
+    p_aadd.add_argument("jid", help="Canonical JID or phone digits")
+    p_aadd.add_argument("aliases", help="Comma-separated aliases (e.g. 'wife,esposa,Cony')")
+
+    p_aset = sub.add_parser("alias-set", help="Replace all aliases for a chat")
+    p_aset.add_argument("jid", help="Canonical JID or phone digits")
+    p_aset.add_argument("aliases", help="Comma-separated aliases")
+
+    p_arm = sub.add_parser("alias-remove", help="Remove a single alias from a chat")
+    p_arm.add_argument("jid", help="Canonical JID or phone digits")
+    p_arm.add_argument("alias", help="Alias to remove (case-insensitive)")
+
+    args = parser.parse_args()
+    try:
+        cfg = load_config()
+
+        if args.cmd == "list":
+            if args.json:
+                print(json.dumps(cfg, indent=2, ensure_ascii=False))
+                return 0
+            print(f"Allowlisted chats ({len(cfg['allowed_jids'])}):")
+            for jid in cfg["allowed_jids"]:
+                lbl = cfg["labels"].get(jid)
+                al = cfg["aliases"].get(jid) or []
+                lbl_s = f" — {lbl}" if lbl else ""
+                al_s = f" [aliases: {', '.join(al)}]" if al else ""
+                print(f"  - {jid}{lbl_s}{al_s}")
+            return 0
+
+        jid = normalize_and_validate_jid(args.jid)
+
+        if args.cmd == "add":
+            if jid not in cfg["allowed_jids"]:
+                cfg["allowed_jids"] = sorted(set(cfg["allowed_jids"]) | {jid})
+            if args.label is not None:
+                cfg["labels"][jid] = clean_text(args.label, _MAX_LABEL_LEN, "label")
+            if args.aliases is not None:
+                existing = cfg["aliases"].get(jid) or []
+                merged = parse_aliases(",".join([*existing, *parse_aliases(args.aliases)]))
+                if merged:
+                    cfg["aliases"][jid] = merged
+            save_config(cfg)
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "action": "add",
+                        "chat_jid": jid,
+                        "label": cfg["labels"].get(jid),
+                        "aliases": cfg["aliases"].get(jid) or [],
+                        "allowlisted_total": len(cfg["allowed_jids"]),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+
+        if args.cmd == "remove":
+            cfg["allowed_jids"] = [x for x in cfg["allowed_jids"] if x != jid]
+            cfg["labels"].pop(jid, None)
+            cfg["aliases"].pop(jid, None)
+            save_config(cfg)
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "action": "remove",
+                        "chat_jid": jid,
+                        "allowlisted_total": len(cfg["allowed_jids"]),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+
+        if jid not in cfg["allowed_jids"]:
+            raise ValueError(f"{jid} is not currently allowlisted. Run 'add' first (after user confirmation).")
+
+        if args.cmd == "label":
+            lbl = clean_text(args.label, _MAX_LABEL_LEN, "label")
+            cfg["labels"][jid] = lbl
+            save_config(cfg)
+            print(json.dumps({"ok": True, "action": "label", "chat_jid": jid, "label": lbl}, ensure_ascii=False))
+            return 0
+
+        if args.cmd in ("alias-add", "alias-set"):
+            incoming = parse_aliases(args.aliases)
+            if not incoming:
+                raise ValueError("Provide at least one non-empty alias")
+            if args.cmd == "alias-set":
+                cfg["aliases"][jid] = incoming
+            else:
+                existing = cfg["aliases"].get(jid) or []
+                cfg["aliases"][jid] = parse_aliases(",".join([*existing, *incoming]))
+            save_config(cfg)
+            print(
+                json.dumps(
+                    {"ok": True, "action": args.cmd, "chat_jid": jid, "aliases": cfg["aliases"][jid]},
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+
+        if args.cmd == "alias-remove":
+            target = clean_text(args.alias, _MAX_ALIAS_LEN, "alias").lower()
+            existing = cfg["aliases"].get(jid) or []
+            remaining = [a for a in existing if a.lower() != target]
+            if remaining:
+                cfg["aliases"][jid] = remaining
+            else:
+                cfg["aliases"].pop(jid, None)
+            save_config(cfg)
+            print(
+                json.dumps(
+                    {"ok": True, "action": "alias-remove", "chat_jid": jid, "aliases": remaining},
+                    ensure_ascii=False,
+                )
+            )
+            return 0
+
+    except Exception as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

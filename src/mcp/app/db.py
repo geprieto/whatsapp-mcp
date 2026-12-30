@@ -8,6 +8,7 @@ import math
 import re
 import sqlite3
 import struct
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +24,14 @@ from .config import MCPConfig, load_allowlist_snapshot, normalize_jid
 logger = logging.getLogger(__name__)
 
 _FTS_TOKEN_RE = re.compile(r"[\w]+", re.UNICODE)
+
+
+def fold_text(value: str | None) -> str:
+    """Lowercase and strip Spanish/Unicode diacritics for accent-insensitive alias matching."""
+    if not value:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(value))
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower().strip()
 
 
 def l2_normalize(values: list[float]) -> list[float]:
@@ -170,8 +179,8 @@ class ReadOnlyWhatsAppStore:
 
     def list_chats(self, search: str = "", allowlisted_only: bool = True, limit: int = 50) -> dict[str, Any]:
         limit = max(1, min(int(limit), 200))
-        allowed_set, labels = load_allowlist_snapshot(self.cfg.config_dir)
-        needle = search.strip().lower()
+        allowed_set, labels, aliases_map = load_allowlist_snapshot(self.cfg.config_dir)
+        needle = fold_text(search)
 
         with self._connect_ro() as conn:
             rows = conn.execute(
@@ -186,6 +195,7 @@ class ReadOnlyWhatsAppStore:
                     MAX(m.timestamp_utc) AS last_message_utc
                 FROM chat_directory d
                 LEFT JOIN messages m ON m.chat_jid = d.jid
+                WHERE NOT (d.jid LIKE '%@lid' AND EXISTS (SELECT 1 FROM lid_map l WHERE l.lid_jid = d.jid))
                 GROUP BY d.jid
                 ORDER BY COALESCE(MAX(m.timestamp_utc), d.last_seen_at) DESC
                 """
@@ -200,9 +210,12 @@ class ReadOnlyWhatsAppStore:
             if allowlisted_only and not is_allowed:
                 continue
             label = labels.get(jid) or (labels.get(str(alt)) if alt else None)
+            chat_aliases = aliases_map.get(jid) or (aliases_map.get(str(alt)) if alt else None) or []
             display_name = r["display_name"]
             if needle:
-                haystack = " ".join(filter(None, [jid, str(alt or ""), str(label or ""), str(display_name or "")])).lower()
+                haystack = fold_text(
+                    " ".join(filter(None, [jid, str(alt or ""), str(label or ""), str(display_name or ""), *chat_aliases]))
+                )
                 if needle not in haystack:
                     continue
             seen_jids.add(jid)
@@ -211,6 +224,7 @@ class ReadOnlyWhatsAppStore:
                     "chat_jid": jid,
                     "alt_jid": alt,
                     "label": label,
+                    "aliases": chat_aliases,
                     "display_name": display_name,
                     "chat_type": r["chat_type"],
                     "allowlisted": is_allowed,
@@ -227,13 +241,15 @@ class ReadOnlyWhatsAppStore:
                 if jid in seen_jids:
                     continue
                 label = labels.get(jid)
-                if needle and needle not in f"{jid} {label or ''}".lower():
+                chat_aliases = aliases_map.get(jid) or []
+                if needle and needle not in fold_text(" ".join([jid, label or "", *chat_aliases])):
                     continue
                 results.append(
                     {
                         "chat_jid": jid,
                         "alt_jid": None,
                         "label": label,
+                        "aliases": chat_aliases,
                         "display_name": None,
                         "chat_type": "group" if jid.endswith("@g.us") else "dm",
                         "allowlisted": True,
@@ -268,7 +284,7 @@ class ReadOnlyWhatsAppStore:
         norm_chat = normalize_jid(chat_jid) if chat_jid else None
         ts_from = parse_iso_to_epoch(date_from, self.tz, end_of_day=False)
         ts_to = parse_iso_to_epoch(date_to, self.tz, end_of_day=True)
-        _, labels = load_allowlist_snapshot(self.cfg.config_dir)
+        _, labels, _ = load_allowlist_snapshot(self.cfg.config_dir)
 
         filter_clauses: list[str] = []
         filter_params: list[Any] = []
@@ -437,7 +453,7 @@ class ReadOnlyWhatsAppStore:
             return {"error": "chat_jid is required", "messages": []}
 
         limit = max(1, min(int(limit), 100))
-        _, labels = load_allowlist_snapshot(self.cfg.config_dir)
+        _, labels, _ = load_allowlist_snapshot(self.cfg.config_dir)
 
         with self._connect_ro() as conn:
             chat_names = self._load_chat_names(conn)
@@ -513,7 +529,7 @@ class ReadOnlyWhatsAppStore:
         }
 
     def get_message(self, message_id: int) -> dict[str, Any]:
-        _, labels = load_allowlist_snapshot(self.cfg.config_dir)
+        _, labels, _ = load_allowlist_snapshot(self.cfg.config_dir)
         with self._connect_ro() as conn:
             chat_names = self._load_chat_names(conn)
             row = conn.execute("SELECT * FROM messages WHERE id = ?", (int(message_id),)).fetchone()
@@ -522,7 +538,7 @@ class ReadOnlyWhatsAppStore:
             return self._format_row(row, labels, chat_names)
 
     def get_stats(self) -> dict[str, Any]:
-        allowed_set, _ = load_allowlist_snapshot(self.cfg.config_dir)
+        allowed_set, _, _ = load_allowlist_snapshot(self.cfg.config_dir)
         with self._connect_ro() as conn:
             query_only = int(conn.execute("PRAGMA query_only;").fetchone()[0])
             total_messages = int(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0])
