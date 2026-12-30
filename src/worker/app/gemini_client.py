@@ -39,6 +39,75 @@ STRUCTURED_TRANSCRIPT_SCHEMA = {
     "required": ["transcript", "language", "summary_tags"],
 }
 
+EVENT_EXTRACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "events": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Concise calendar event title (max 80 chars, in the chat's natural language).",
+                    },
+                    "start_iso": {
+                        "type": "string",
+                        "description": "Start datetime in America/Santiago without offset: YYYY-MM-DDTHH:MM:SS for timed events, or YYYY-MM-DD for all-day events.",
+                    },
+                    "end_iso": {
+                        "type": "string",
+                        "description": "End datetime in America/Santiago: YYYY-MM-DDTHH:MM:SS (default +1 hour if duration unspecified), or YYYY-MM-DD (exclusive next day) for all-day events.",
+                    },
+                    "is_all_day": {
+                        "type": "boolean",
+                        "description": "True if the event has a date but no specific time of day.",
+                    },
+                    "time_assumed": {
+                        "type": "boolean",
+                        "description": "True if the chat did not specify an exact hour (or only gave an approximate part of day like 'en la tarde').",
+                    },
+                    "location": {
+                        "type": "string",
+                        "description": "Physical address, venue, or meeting link if mentioned; empty string otherwise.",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Brief 1-2 sentence summary with who/what/notes useful on a calendar invite.",
+                    },
+                    "source_quote": {
+                        "type": "string",
+                        "description": "Short verbatim quote (<=180 chars) from the [NEW] message(s) that triggered this event.",
+                    },
+                    "source_message_ids": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "Message IDs from the [NEW] section that mention this event.",
+                    },
+                    "confidence": {
+                        "type": "string",
+                        "enum": ["high", "medium", "low"],
+                        "description": "high = explicit date+commitment; medium = clear upcoming plan/deadline with minor ambiguity; low = tentative/vague.",
+                    },
+                },
+                "required": [
+                    "title",
+                    "start_iso",
+                    "end_iso",
+                    "is_all_day",
+                    "time_assumed",
+                    "location",
+                    "description",
+                    "source_quote",
+                    "source_message_ids",
+                    "confidence",
+                ],
+            },
+        }
+    },
+    "required": ["events"],
+}
+
 
 def normalize_audio_mime(mime_type: str | None) -> str:
     base = (mime_type or "audio/ogg").split(";", 1)[0].strip().lower()
@@ -188,3 +257,59 @@ class GeminiWorkerClient:
         if len(embeddings) != len(texts):
             raise RuntimeError(f"Expected {len(texts)} embeddings, received {len(embeddings)}")
         return [l2_normalize(emb.values) for emb in embeddings]
+
+    def extract_calendar_events(
+        self,
+        *,
+        model: str,
+        chat_label: str,
+        aliases: list[str],
+        tz_name: str,
+        reference_now_iso: str,
+        context_lines: list[str],
+        new_lines: list[str],
+    ) -> list[dict]:
+        """Extract upcoming calendar-worthy events from new WhatsApp messages using structured JSON (store=False)."""
+        if not new_lines:
+            return []
+
+        alias_line = f"Aliases: {', '.join(aliases)}\n" if aliases else ""
+        ctx_block = "\n".join(context_lines) if context_lines else "(none)"
+        new_block = "\n".join(new_lines)
+
+        prompt = (
+            f"You are a precision calendar event extractor for a personal WhatsApp assistant in timezone {tz_name}.\n"
+            f"Current local date/time: {reference_now_iso}\n"
+            f"Chat: {chat_label}\n"
+            f"{alias_line}\n"
+            "Rules:\n"
+            "1. Extract ONLY concrete, upcoming calendar-worthy events, appointments, meetings, travel, school/family plans, "
+            "deliveries, or deadlines that are introduced, confirmed, or rescheduled in the [NEW] messages below.\n"
+            "2. Use [CONTEXT] messages ONLY to resolve pronouns, dates, or topics referenced by [NEW] messages. "
+            "NEVER extract an event that appeared only in [CONTEXT] with no new update in [NEW].\n"
+            "3. Resolve Chilean Spanish & English relative dates accurately relative to each message's local timestamp and weekday "
+            "(e.g., 'mañana', 'pasado mañana', 'el jueves', 'a las 7 de la tarde' = 19:00, 'almuerzo' = 13:00).\n"
+            "4. Ignore past events (earlier than today), vague small talk ('juntémonos algún día'), jokes, stories about the past, "
+            "and promotional/advertising spam.\n"
+            "5. If a day is clear but no exact time is stated, set is_all_day=true, time_assumed=true, start_iso='YYYY-MM-DD', "
+            "and end_iso to the next day 'YYYY-MM-DD'.\n"
+            "6. If no qualifying upcoming events exist in [NEW], return {\"events\": []}.\n\n"
+            f"[CONTEXT]\n{ctx_block}\n\n"
+            f"[NEW]\n{new_block}\n"
+        )
+
+        interaction = self.client.interactions.create(
+            model=model,
+            store=False,
+            input=prompt,
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": EVENT_EXTRACTION_SCHEMA,
+            },
+        )
+        parsed = json.loads(interaction.output_text or '{"events": []}')
+        events = parsed.get("events")
+        if not isinstance(events, list):
+            return []
+        return [e for e in events if isinstance(e, dict)]

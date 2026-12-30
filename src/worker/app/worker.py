@@ -11,10 +11,12 @@ from pathlib import Path
 
 from .config import AllowlistGate, WorkerConfig, load_custom_vocabulary
 from .db import WorkerDB
+from .event_digest import maybe_run_event_digest
 from .gemini_client import GeminiWorkerClient
 
 HEALTH_FILE = Path("/tmp/worker-health.json")
 SWEEP_INTERVAL_SEC = 300.0
+DIGEST_CHECK_INTERVAL_SEC = 60.0
 
 logger = logging.getLogger("ai-worker")
 
@@ -204,13 +206,15 @@ def main() -> None:
 
     sweep_orphan_audio(cfg.audio_tmp_dir, db, cfg.orphan_max_age_sec, startup=True)
     last_sweep = time.monotonic()
+    last_digest_check = 0.0
 
     logger.info(
-        "ai-worker started (transcribe=%s, embed=%s/%dd, allowlisted=%d)",
+        "ai-worker started (transcribe=%s, embed=%s/%dd, allowlisted=%d, event_digest=%s)",
         cfg.transcribe_model,
         cfg.embedding_model,
         cfg.embedding_dim,
         gate.allowed_count(),
+        f"every {cfg.event_digest_interval_hours}h" if cfg.event_digest_enabled else "disabled",
     )
 
     try:
@@ -225,6 +229,13 @@ def main() -> None:
             if now - last_sweep >= SWEEP_INTERVAL_SEC:
                 sweep_orphan_audio(cfg.audio_tmp_dir, db, cfg.orphan_max_age_sec, startup=False)
                 last_sweep = now
+
+            if cfg.event_digest_enabled and now - last_digest_check >= DIGEST_CHECK_INTERVAL_SEC:
+                try:
+                    maybe_run_event_digest(db, gate, gemini, cfg)
+                except Exception as exc:
+                    logger.error("Event digest tick failed (non-fatal): %s", exc)
+                last_digest_check = now
 
             if not did_audio and embedded_count == 0:
                 time.sleep(cfg.poll_interval_sec)

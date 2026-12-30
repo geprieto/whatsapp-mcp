@@ -107,6 +107,16 @@ def create_app(cfg: MCPConfig):
         return store.get_message(message_id=message_id)
 
     @mcp.tool()
+    def list_detected_events(status: str | None = None, limit: int = 20) -> dict[str, Any]:
+        """List calendar-worthy events recently detected by the periodic WhatsApp event digest.
+
+        Args:
+            status: Optional status filter ('pending_email', 'emailed', 'skipped_low_conf').
+            limit: Maximum events to return (1..100, default 20).
+        """
+        return store.list_detected_events(status=status, limit=limit)
+
+    @mcp.tool()
     def get_stats() -> dict[str, Any]:
         """Return read-only index health, message counts, embedding coverage, and pending audio jobs."""
         return store.get_stats()

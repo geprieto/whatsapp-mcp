@@ -123,3 +123,30 @@ CREATE TABLE IF NOT EXISTS meta (
 
 INSERT OR IGNORE INTO meta (key, value, updated_at)
 VALUES ('schema_version', '1', strftime('%s', 'now'));
+
+-- Calendar-worthy events detected periodically by ai-worker (deduplicated by fingerprint)
+CREATE TABLE IF NOT EXISTS detected_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL UNIQUE,
+    chat_jid TEXT NOT NULL,
+    chat_label TEXT,
+    title TEXT NOT NULL,
+    start_iso TEXT NOT NULL,
+    end_iso TEXT NOT NULL,
+    is_all_day INTEGER NOT NULL DEFAULT 0,
+    time_assumed INTEGER NOT NULL DEFAULT 0,
+    location TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    source_quote TEXT NOT NULL DEFAULT '',
+    source_message_ids_json TEXT NOT NULL DEFAULT '[]',
+    confidence TEXT NOT NULL DEFAULT 'medium',
+    status TEXT NOT NULL DEFAULT 'pending_email',
+    created_at INTEGER NOT NULL,
+    emailed_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_detected_events_status_created
+    ON detected_events (status, created_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_detected_events_created
+    ON detected_events (created_at DESC);

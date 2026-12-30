@@ -537,6 +537,53 @@ class ReadOnlyWhatsAppStore:
                 return {"error": f"Message {message_id} not found"}
             return self._format_row(row, labels, chat_names)
 
+    def list_detected_events(self, status: str | None = None, limit: int = 20) -> dict[str, Any]:
+        limit = max(1, min(int(limit), 100))
+        with self._connect_ro() as conn:
+            has_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='detected_events'"
+            ).fetchone()
+            if not has_table:
+                return {"timezone": self.cfg.tz, "returned": 0, "events": []}
+            if status:
+                rows = conn.execute(
+                    "SELECT * FROM detected_events WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ?",
+                    (status.strip(), limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM detected_events ORDER BY created_at DESC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+
+        events = []
+        for r in rows:
+            try:
+                mids = json.loads(r["source_message_ids_json"] or "[]")
+            except Exception:
+                mids = []
+            events.append(
+                {
+                    "id": int(r["id"]),
+                    "chat_jid": r["chat_jid"],
+                    "chat_label": r["chat_label"],
+                    "title": r["title"],
+                    "start_iso": r["start_iso"],
+                    "end_iso": r["end_iso"],
+                    "is_all_day": bool(r["is_all_day"]),
+                    "time_assumed": bool(r["time_assumed"]),
+                    "location": r["location"],
+                    "description": r["description"],
+                    "source_quote": r["source_quote"],
+                    "source_message_ids": mids,
+                    "confidence": r["confidence"],
+                    "status": r["status"],
+                    "created_local": self._fmt_ts(r["created_at"]),
+                    "emailed_local": self._fmt_ts(r["emailed_at"]),
+                }
+            )
+        return {"timezone": self.cfg.tz, "returned": len(events), "events": events}
+
     def get_stats(self) -> dict[str, Any]:
         allowed_set, _, _ = load_allowlist_snapshot(self.cfg.config_dir)
         with self._connect_ro() as conn:

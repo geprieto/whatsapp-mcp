@@ -4,5 +4,6 @@
   "transcribe_audio": true,
   "allowed_jids": [],
   "labels": {},
-  "aliases": {}
+  "aliases": {},
+  "event_scan_exclude_jids": []
 }

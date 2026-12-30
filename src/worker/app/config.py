@@ -49,11 +49,29 @@ class WorkerConfig:
     orphan_max_age_sec: int
     tz: str
     log_level: str
+    # Periodic Calendar Event Digest & SMTP
+    event_digest_enabled: bool = False
+    event_digest_interval_hours: float = 4.0
+    event_digest_quiet_start: int = 23
+    event_digest_quiet_end: int = 8
+    event_extract_model: str = "gemini-helium"
+    event_min_confidence: str = "medium"
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_app_password: str = ""
+    event_notify_to: str = ""
 
     @classmethod
     def from_env(cls) -> "WorkerConfig":
         raw_langs = os.environ.get("TRANSCRIBE_LANGUAGE_CODES", "").strip()
         langs = tuple(x.strip() for x in raw_langs.split(",") if x.strip())
+        digest_enabled = os.environ.get("EVENT_DIGEST_ENABLED", "false").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
         return cls(
             gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
             db_path=Path(os.environ.get("DB_PATH", "/data/db/whatsapp.db")),
@@ -69,6 +87,17 @@ class WorkerConfig:
             orphan_max_age_sec=max(60, int(os.environ.get("WORKER_ORPHAN_MAX_AGE_SEC", "600"))),
             tz=os.environ.get("TZ", "America/Santiago").strip(),
             log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+            event_digest_enabled=digest_enabled,
+            event_digest_interval_hours=max(0.25, float(os.environ.get("EVENT_DIGEST_INTERVAL_HOURS", "4"))),
+            event_digest_quiet_start=int(os.environ.get("EVENT_DIGEST_QUIET_START", "23")) % 24,
+            event_digest_quiet_end=int(os.environ.get("EVENT_DIGEST_QUIET_END", "8")) % 24,
+            event_extract_model=os.environ.get("EVENT_EXTRACT_MODEL", "gemini-helium").strip() or "gemini-helium",
+            event_min_confidence=os.environ.get("EVENT_MIN_CONFIDENCE", "medium").strip().lower() or "medium",
+            smtp_host=os.environ.get("SMTP_HOST", "smtp.gmail.com").strip(),
+            smtp_port=int(os.environ.get("SMTP_PORT", "465")),
+            smtp_user=os.environ.get("SMTP_USER", "").strip(),
+            smtp_app_password=os.environ.get("SMTP_APP_PASSWORD", "").strip(),
+            event_notify_to=os.environ.get("EVENT_NOTIFY_TO", "").strip(),
         )
 
 
@@ -80,6 +109,8 @@ class AllowlistGate:
         self._mtime_ns: int = -1
         self._allowed: set[str] = set()
         self._labels: dict[str, str] = {}
+        self._aliases: dict[str, list[str]] = {}
+        self._event_exclude: set[str] = set()
         self._transcribe_audio: bool = True
         self._loaded_ok: bool = False
         self.reload_if_changed()
@@ -93,6 +124,8 @@ class AllowlistGate:
             self._mtime_ns = 0
             self._allowed = set()
             self._labels = {}
+            self._aliases = {}
+            self._event_exclude = set()
             self._loaded_ok = False
             return
 
@@ -111,8 +144,21 @@ class AllowlistGate:
                     nk = normalize_jid(k)
                     if nk and isinstance(v, str):
                         labels[nk] = v
+            aliases: dict[str, list[str]] = {}
+            if isinstance(data.get("aliases"), dict):
+                for k, v in data["aliases"].items():
+                    nk = normalize_jid(k)
+                    if nk and isinstance(v, list):
+                        cleaned = [str(item).strip() for item in v if str(item).strip()]
+                        if cleaned:
+                            aliases[nk] = cleaned
+            excluded = {normalize_jid(j) for j in (data.get("event_scan_exclude_jids") or [])}
+            excluded.discard("")
+
             self._allowed = allowed
             self._labels = labels
+            self._aliases = aliases
+            self._event_exclude = excluded
             self._transcribe_audio = data.get("transcribe_audio", True) is not False
             self._mtime_ns = st.st_mtime_ns
             self._loaded_ok = True
@@ -121,6 +167,8 @@ class AllowlistGate:
             logger.error("Gate #2 failed to parse %s (%s) — FAIL-CLOSED", self.file_path, exc)
             self._allowed = set()
             self._labels = {}
+            self._aliases = {}
+            self._event_exclude = set()
             self._loaded_ok = False
             self._mtime_ns = st.st_mtime_ns
 
@@ -133,6 +181,22 @@ class AllowlistGate:
             if norm and norm in self._allowed:
                 return True
         return False
+
+    def is_event_scan_excluded(self, chat_jid: str | None, alt_jid: str | None = None) -> bool:
+        self.reload_if_changed()
+        for candidate in (chat_jid, alt_jid):
+            norm = normalize_jid(candidate)
+            if norm and norm in self._event_exclude:
+                return True
+        return False
+
+    def get_label(self, chat_jid: str | None) -> str | None:
+        self.reload_if_changed()
+        return self._labels.get(normalize_jid(chat_jid))
+
+    def get_aliases(self, chat_jid: str | None) -> list[str]:
+        self.reload_if_changed()
+        return list(self._aliases.get(normalize_jid(chat_jid)) or [])
 
     @property
     def transcribe_audio_enabled(self) -> bool:
