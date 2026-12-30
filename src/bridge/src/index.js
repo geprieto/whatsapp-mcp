@@ -118,11 +118,12 @@ function extractMessageDetails(rawMsg) {
   const m = unwrapMessage(rawMsg.message);
   if (!m) return null;
 
-  // Ignore pure protocol/sync/key-distribution noise
+  // Ignore pure protocol/sync/key-distribution/album-wrapper noise
   if (
     m.protocolMessage ||
     m.senderKeyDistributionMessage ||
-    m.messageContextInfo && Object.keys(m).length === 1
+    m.associatedChildMessage ||
+    (m.messageContextInfo && Object.keys(m).length === 1)
   ) {
     return null;
   }
@@ -566,7 +567,8 @@ async function connectSocket() {
             jid: gid,
             displayName: meta.subject || null,
             chatType: 'group',
-            lastSeenAt: Number(meta.creation || 0),
+            // Never overwrite real last-message timestamps with group creation time or current wall clock
+            lastSeenAt: 0,
           });
           for (const p of meta.participants || []) {
             const candidates = [p.id, p.jid, p.lid, p.phoneNumber].map(normalizeJid).filter(Boolean);
@@ -613,6 +615,8 @@ async function connectSocket() {
   });
 
   // Passive metadata-only directory & LID normalization updates
+  // Note: contacts.upsert/update fires for group members too — only update lid_map and
+  // enrich names on existing chat_directory entries (never invent fake DM rows).
   const ingestContacts = (contacts) => {
     for (const c of contacts || []) {
       const id = normalizeJid(c.id || '');
@@ -621,8 +625,8 @@ async function connectSocket() {
       if (lid && id.endsWith('@s.whatsapp.net')) db.upsertLidMap(lid, id);
       if (id.endsWith('@lid') && phoneJid) db.upsertLidMap(id, phoneJid);
       const name = c.name || c.notify || c.verifiedName || null;
-      if (id) {
-        db.upsertChatDirectory({
+      if (id && name) {
+        db.updateExistingChatName({
           jid: id,
           altJid: lid || phoneJid || null,
           displayName: name,
@@ -635,10 +639,17 @@ async function connectSocket() {
     for (const ch of chats || []) {
       const id = normalizeJid(ch.id || '');
       if (!id || id === 'status@broadcast') continue;
+      const rawTs = ch.conversationTimestamp;
+      const ts =
+        typeof rawTs === 'number'
+          ? rawTs
+          : rawTs && typeof rawTs.toNumber === 'function'
+            ? rawTs.toNumber()
+            : Number(rawTs || 0);
       db.upsertChatDirectory({
         jid: id,
         displayName: ch.name || ch.subject || null,
-        lastSeenAt: Number(ch.conversationTimestamp || 0),
+        lastSeenAt: ts,
       });
     }
   };

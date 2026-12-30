@@ -71,9 +71,10 @@ function main() {
   const db = new Database(DB_PATH, { readonly: true, timeout: 5000 });
   const rows = db
     .prepare(
-      `SELECT jid, alt_jid, display_name, chat_type, last_seen_at
-       FROM chat_directory
-       ORDER BY last_seen_at DESC`
+      `SELECT d.jid, d.alt_jid, d.display_name, d.chat_type, d.last_seen_at
+       FROM chat_directory d
+       WHERE NOT (d.jid LIKE '%@lid' AND EXISTS (SELECT 1 FROM lid_map l WHERE l.lid_jid = d.jid))
+       ORDER BY d.last_seen_at DESC, COALESCE(d.display_name, d.jid) ASC`
     )
     .all();
   db.close();

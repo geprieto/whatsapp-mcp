@@ -70,6 +70,14 @@ class BridgeDB {
       SELECT lid_jid FROM lid_map WHERE phone_jid = ?
     `);
 
+    this.stmtUpdateContactName = this.db.prepare(`
+      UPDATE chat_directory
+      SET alt_jid = COALESCE(NULLIF(@alt_jid, ''), alt_jid),
+          display_name = COALESCE(NULLIF(@display_name, ''), display_name),
+          updated_at = @updated_at
+      WHERE jid = @jid
+    `);
+
     this.stmtUpsertChatDir = this.db.prepare(`
       INSERT INTO chat_directory (jid, alt_jid, display_name, chat_type, last_seen_at, updated_at)
       VALUES (@jid, @alt_jid, @display_name, @chat_type, @last_seen_at, @updated_at)
@@ -195,11 +203,27 @@ class BridgeDB {
       alt_jid: resolvedAlt,
       display_name: displayName ? String(displayName).trim() : null,
       chat_type: inferredType,
-      last_seen_at: lastSeenAt || now,
+      last_seen_at: Number(lastSeenAt) || 0,
       updated_at: now,
     });
     this._enforceFilePermissions();
     return { canonicalJid, altJid: resolvedAlt };
+  }
+
+  /**
+   * Update display_name / alt_jid for an EXISTING chat_directory entry only
+   * (prevents group-member contacts.update events from creating fake DM rows).
+   */
+  updateExistingChatName({ jid, altJid = null, displayName = null }) {
+    const { canonicalJid, altJid: resolvedAlt } = this.resolveCanonicalJid(jid, altJid);
+    if (!canonicalJid) return;
+    const now = Math.floor(Date.now() / 1000);
+    this.stmtUpdateContactName.run({
+      jid: canonicalJid,
+      alt_jid: resolvedAlt,
+      display_name: displayName ? String(displayName).trim() : null,
+      updated_at: now,
+    });
   }
 
   insertMessage(record) {
