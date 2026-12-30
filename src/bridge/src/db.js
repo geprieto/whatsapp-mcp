@@ -136,7 +136,12 @@ class BridgeDB {
     const phone = normalizeJid(phoneJid);
     if (!lid || !phone) return;
     if (!lid.endsWith('@lid') || !phone.endsWith('@s.whatsapp.net')) return;
-    this.stmtUpsertLid.run(lid, phone, Math.floor(Date.now() / 1000));
+    const now = Math.floor(Date.now() / 1000);
+    this.stmtUpsertLid.run(lid, phone, now);
+    // Keep chat_directory alt_jid synced when a mapping is learned after initial discovery
+    this.db
+      .prepare(`UPDATE chat_directory SET alt_jid = ?, updated_at = ? WHERE jid = ? AND (alt_jid IS NULL OR alt_jid = '')`)
+      .run(lid, now, phone);
   }
 
   /**

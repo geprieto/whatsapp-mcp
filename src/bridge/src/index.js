@@ -246,17 +246,22 @@ async function handleIncomingMessage(rawMsg) {
   const rawRemote = rawMsg.key.remoteJid;
   if (rawRemote === 'status@broadcast') return;
 
-  const rawRemoteAlt = rawMsg.key.remoteJidAlt || null;
+  const rawRemoteAlt = rawMsg.key.remoteJidAlt || rawMsg.key.senderPn || null;
   const tsSec = getMessageTimestampSec(rawMsg);
   const fromMe = Boolean(rawMsg.key.fromMe);
   const isGroup = normalizeJid(rawRemote).endsWith('@g.us');
 
+  const normRemote = normalizeJid(rawRemote);
+  const isSelfChat = Boolean(
+    (ownJid && normRemote === ownJid) || (ownLid && normRemote === ownLid)
+  );
+
   // Always update passive metadata-only chat_directory (no body or media stored for non-allowlisted chats)
   const resolvedChat = db.upsertChatDirectory({
     jid: rawRemote,
-    altJid: rawRemoteAlt,
+    altJid: rawRemoteAlt || (isSelfChat && ownJid ? ownJid : null),
     displayName: !isGroup && !fromMe && rawMsg.pushName ? rawMsg.pushName : null,
-    chatType: isGroup ? 'group' : ownJid && normalizeJid(rawRemote) === ownJid ? 'self' : 'dm',
+    chatType: isGroup ? 'group' : isSelfChat ? 'self' : 'dm',
     lastSeenAt: tsSec,
   });
 
@@ -466,7 +471,47 @@ async function connectSocket() {
     printQRInTerminal: false,
   });
 
-  sock.ev.on('creds.update', saveCreds);
+  const syncOwnIdentity = (meObj) => {
+    const id = normalizeJid(meObj?.id || '');
+    const lid = normalizeJid(meObj?.lid || '');
+    if (id) {
+      ownJid = id;
+      db.setMeta('own_jid', ownJid);
+    }
+    if (lid) {
+      ownLid = lid;
+      db.setMeta('own_lid', ownLid);
+    }
+    if (ownJid && ownLid) {
+      db.upsertLidMap(ownLid, ownJid);
+    }
+    if (ownJid) {
+      db.upsertChatDirectory({
+        jid: ownJid,
+        altJid: ownLid || null,
+        displayName: 'Message Yourself',
+        chatType: 'self',
+      });
+    }
+  };
+
+  syncOwnIdentity(state.creds?.me);
+
+  sock.ev.on('creds.update', async (credsPatch) => {
+    await saveCreds();
+    syncOwnIdentity(credsPatch?.me || state.creds?.me);
+  });
+
+  // Listen for Baileys LID mapping updates when emitted
+  sock.ev.on('lid-mapping.update', (mapping) => {
+    if (!mapping) return;
+    const entries = Array.isArray(mapping) ? mapping : [mapping];
+    for (const item of entries) {
+      const lid = normalizeJid(item?.lid || '');
+      const pn = normalizeJid(item?.pn || item?.phoneNumber || '');
+      if (lid && pn) db.upsertLidMap(lid, pn);
+    }
+  });
 
   // Request phone pairing code once if unregistered and WA_PAIRING_PHONE is configured
   if (!state.creds.registered && WA_PAIRING_PHONE) {
@@ -507,24 +552,15 @@ async function connectSocket() {
       reconnectAttempt = 0;
       connectionState = 'open';
       stopQrServer();
-      ownJid = normalizeJid(sock.user?.id || '');
-      ownLid = normalizeJid(sock.user?.lid || '');
-      if (ownJid) {
-        db.setMeta('own_jid', ownJid);
-        if (ownLid) db.upsertLidMap(ownLid, ownJid);
-        db.upsertChatDirectory({
-          jid: ownJid,
-          altJid: ownLid || null,
-          displayName: 'Message Yourself',
-          chatType: 'self',
-        });
-      }
+      syncOwnIdentity(sock.user);
+      syncOwnIdentity(state.creds?.me);
       logger.info({ ownJid, ownLid, allowlistedChats: allowlist.size() }, 'WhatsApp passive bridge connected');
       writeHealth(true, 'open');
 
-      // Passively fetch group names so `list-chats` shows human-readable group subjects
+      // Passively fetch group names & participant LID mappings so `list-chats` and allowlist LID lookups stay accurate
       try {
         const groups = await sock.groupFetchAllParticipating();
+        let lidPairs = 0;
         for (const [gid, meta] of Object.entries(groups || {})) {
           db.upsertChatDirectory({
             jid: gid,
@@ -532,8 +568,20 @@ async function connectSocket() {
             chatType: 'group',
             lastSeenAt: Number(meta.creation || 0),
           });
+          for (const p of meta.participants || []) {
+            const candidates = [p.id, p.jid, p.lid, p.phoneNumber].map(normalizeJid).filter(Boolean);
+            const lid = candidates.find((x) => x.endsWith('@lid'));
+            const phone = candidates.find((x) => x.endsWith('@s.whatsapp.net'));
+            if (lid && phone) {
+              db.upsertLidMap(lid, phone);
+              lidPairs += 1;
+            }
+          }
         }
-        logger.info({ groupCount: Object.keys(groups || {}).length }, 'Synced passive group directory metadata');
+        logger.info(
+          { groupCount: Object.keys(groups || {}).length, lidPairs },
+          'Synced passive group directory metadata'
+        );
       } catch (err) {
         logger.debug({ err: err.message }, 'groupFetchAllParticipating skipped');
       }
