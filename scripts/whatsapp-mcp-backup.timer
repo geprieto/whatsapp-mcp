@@ -1,0 +1,10 @@
+[Unit]
+Description=Run whatsapp-mcp daily SQLite backup at 03:30 America/Santiago
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 America/Santiago
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

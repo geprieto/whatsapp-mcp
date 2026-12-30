@@ -1,0 +1,38 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+secrets/
+
+# Live data, SQLite databases & backups
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Personal allowlist (keep only allowlist.example.json in git)
+config/allowlist.json
+
+# Exports / temporary files
+exports/
+*.zip
+*.ogg
+*.opus
+*.mp3
+*.wav
+
+# Node & Python build/cache artifacts
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+npm-debug.log*
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp

@@ -1,0 +1,13 @@
+# Force LF line endings so files pushed from Windows run cleanly on Ubuntu (Gollum)
+* text=auto eol=lf
+*.sh text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.sql text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+Dockerfile text eol=lf

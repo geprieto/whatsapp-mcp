@@ -1,0 +1,4 @@
+mcp>=2.0.0
+uvicorn>=0.34.0
+google-genai>=3.8.0
+sqlite-vec>=0.1.6

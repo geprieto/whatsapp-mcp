@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily WAL-safe SQLite backup for whatsapp-mcp
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=geprieto
+Group=geprieto
+Environment=TZ=America/Santiago
+ExecStart=/srv/whatsapp-mcp/scripts/backup-db.sh
+Nice=19
+IOSchedulingClass=idle

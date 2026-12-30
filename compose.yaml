@@ -1,0 +1,156 @@
+name: whatsapp-mcp
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  wa-bridge:
+    build:
+      context: ./src/bridge
+      dockerfile: Dockerfile
+    container_name: wa-bridge
+    restart: unless-stopped
+    user: "${WA_UID:-1000}:${WA_RO_GID:-1002}"
+    init: true
+    mem_limit: 320m
+    cpus: 0.50
+    oom_score_adj: 300
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=192"
+      TZ: "${TZ:-America/Santiago}"
+      DB_PATH: /data/db/whatsapp.db
+      SCHEMA_PATH: /app/schema.sql
+      AUTH_DIR: /secrets/baileys_auth
+      CONFIG_DIR: /app/config
+      AUDIO_TMP_DIR: /run/wa-audio
+      WA_PAIRING_PHONE: "${WA_PAIRING_PHONE:-}"
+      WA_QR_HTTP_PORT: "${WA_QR_HTTP_PORT:-0}"
+      WA_MAX_AUDIO_BYTES: "${WA_MAX_AUDIO_BYTES:-52428800}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    volumes:
+      - ./secrets/baileys_auth:/secrets/baileys_auth
+      - ./data/db:/data/db
+      - ./config:/app/config
+      - ./db/schema.sql:/app/schema.sql:ro
+      - wa_audio_tmpfs:/run/wa-audio
+    networks:
+      - whatsapp_net
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"const fs=require('fs'); const s=JSON.parse(fs.readFileSync('/tmp/bridge-health.json','utf8')); process.exit(s.ok && (Date.now()-s.ts)<120000 ? 0 : 1)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  ai-worker:
+    build:
+      context: ./src/worker
+      dockerfile: Dockerfile
+    container_name: ai-worker
+    restart: unless-stopped
+    user: "${WA_UID:-1000}:${WA_RO_GID:-1002}"
+    init: true
+    mem_limit: 256m
+    cpus: 0.50
+    oom_score_adj: 500
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      wa-bridge:
+        condition: service_started
+    environment:
+      PYTHONUNBUFFERED: "1"
+      TZ: "${TZ:-America/Santiago}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:?GEMINI_API_KEY must be set in .env}"
+      DB_PATH: /data/db/whatsapp.db
+      SCHEMA_PATH: /app/schema.sql
+      CONFIG_DIR: /app/config
+      AUDIO_TMP_DIR: /run/wa-audio
+      TRANSCRIBE_MODEL: "${TRANSCRIBE_MODEL:-gemini-transcribe-1}"
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-gemini-embedding-001}"
+      EMBEDDING_DIM: "${EMBEDDING_DIM:-768}"
+      TRANSCRIBE_LANGUAGE_CODES: "${TRANSCRIBE_LANGUAGE_CODES:-}"
+      WORKER_POLL_INTERVAL_SEC: "${WORKER_POLL_INTERVAL_SEC:-2.0}"
+      WORKER_EMBED_BATCH_SIZE: "${WORKER_EMBED_BATCH_SIZE:-16}"
+      WORKER_ORPHAN_MAX_AGE_SEC: "${WORKER_ORPHAN_MAX_AGE_SEC:-600}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+    volumes:
+      - ./data/db:/data/db
+      - ./config:/app/config:ro
+      - ./db/schema.sql:/app/schema.sql:ro
+      - wa_audio_tmpfs:/run/wa-audio
+    networks:
+      - whatsapp_net
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import json,time; d=json.load(open('/tmp/worker-health.json')); raise SystemExit(0 if d.get('ok') and time.time()-d.get('ts',0)<120 else 1)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  wa-mcp:
+    build:
+      context: ./src/mcp
+      dockerfile: Dockerfile
+    container_name: wa-mcp
+    restart: unless-stopped
+    user: "${WA_RO_UID:-1002}:${WA_RO_GID:-1002}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    init: true
+    mem_limit: 192m
+    cpus: 0.50
+    oom_score_adj: 400
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      wa-bridge:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      PYTHONUNBUFFERED: "1"
+      TZ: "${TZ:-America/Santiago}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      WHATSAPP_MCP_TOKEN: "${WHATSAPP_MCP_TOKEN:?WHATSAPP_MCP_TOKEN must be set in .env}"
+      DB_PATH: /data/db/whatsapp.db
+      CONFIG_DIR: /app/config
+      EMBEDDING_MODEL: "${EMBEDDING_MODEL:-gemini-embedding-001}"
+      EMBEDDING_DIM: "${EMBEDDING_DIM:-768}"
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8765"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+    volumes:
+      # Kernel enforces read-only on whatsapp.db (0640 1000:1002) while allowing WAL -shm lock mmap (0660 1000:1002)
+      - ./data/db:/data/db
+      - ./config:/app/config:ro
+    networks:
+      - whatsapp_net
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8765/healthz', timeout=3); raise SystemExit(0 if r.status==200 else 1)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  whatsapp_net:
+    driver: bridge
+
+volumes:
+  wa_audio_tmpfs:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=64m,uid=1000,gid=1002,mode=0750,noexec,nosuid"
