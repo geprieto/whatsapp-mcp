@@ -8,17 +8,17 @@ const pino = require('pino');
 const qrcodeTerminal = require('qrcode-terminal');
 const QRCode = require('qrcode');
 const { Boom } = require('@hapi/boom');
-const {
-  default: makeWASocket,
-  Browsers,
-  DisconnectReason,
-  downloadMediaMessage,
-  fetchLatestBaileysVersion,
-  useMultiFileAuthState,
-} = require('@whiskeysockets/baileys');
 
 const { AllowlistGate, normalizeJid } = require('./allowlist');
 const { BridgeDB } = require('./db');
+
+// Loaded dynamically in main() because @whiskeysockets/baileys v7 is ESM ("type": "module")
+let makeWASocket;
+let Browsers;
+let DisconnectReason;
+let downloadMediaMessage;
+let fetchLatestBaileysVersion;
+let useMultiFileAuthState;
 
 const DB_PATH = process.env.DB_PATH || '/data/db/whatsapp.db';
 const SCHEMA_PATH = process.env.SCHEMA_PATH || '/app/schema.sql';
@@ -746,6 +746,14 @@ async function connectSocket() {
 }
 
 async function main() {
+  const baileys = await import('@whiskeysockets/baileys');
+  makeWASocket = baileys.default || baileys.makeWASocket;
+  Browsers = baileys.Browsers;
+  DisconnectReason = baileys.DisconnectReason;
+  downloadMediaMessage = baileys.downloadMediaMessage;
+  fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
+  useMultiFileAuthState = baileys.useMultiFileAuthState;
+
   db = new BridgeDB(DB_PATH, SCHEMA_PATH, logger);
   allowlist = new AllowlistGate(CONFIG_DIR, logger);
   allowlist.watch();
