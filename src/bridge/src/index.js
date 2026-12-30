@@ -635,20 +635,38 @@ async function connectSocket() {
     }
   };
 
-  const ingestChats = (chats) => {
+  const toEpochSec = (val) => {
+    if (!val) return 0;
+    if (typeof val === 'number') return val;
+    if (typeof val === 'bigint') return Number(val);
+    if (typeof val === 'object' && typeof val.toNumber === 'function') return val.toNumber();
+    if (typeof val === 'object' && typeof val.low === 'number') return val.low;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : 0;
+  };
+
+  const ingestChats = (chats, contactNames = null, latestTsMap = null) => {
     for (const ch of chats || []) {
       const id = normalizeJid(ch.id || '');
-      if (!id || id === 'status@broadcast') continue;
-      const rawTs = ch.conversationTimestamp;
-      const ts =
-        typeof rawTs === 'number'
-          ? rawTs
-          : rawTs && typeof rawTs.toNumber === 'function'
-            ? rawTs.toNumber()
-            : Number(rawTs || 0);
+      if (!id || id === 'status@broadcast' || id.endsWith('@newsletter')) continue;
+      const alt = normalizeJid(ch.lidJid || ch.pnJid || '') || null;
+      const { canonicalJid } = db.resolveCanonicalJid(id, alt);
+      const ts = Math.max(
+        toEpochSec(ch.conversationTimestamp),
+        toEpochSec(ch.lastMessageRecvTimestamp),
+        latestTsMap?.get(canonicalJid) || 0,
+        latestTsMap?.get(id) || 0
+      );
+      const name =
+        ch.name ||
+        ch.subject ||
+        contactNames?.get(canonicalJid) ||
+        contactNames?.get(id) ||
+        null;
       db.upsertChatDirectory({
         jid: id,
-        displayName: ch.name || ch.subject || null,
+        altJid: alt,
+        displayName: name,
         lastSeenAt: ts,
       });
     }
@@ -656,12 +674,63 @@ async function connectSocket() {
 
   sock.ev.on('contacts.upsert', ingestContacts);
   sock.ev.on('contacts.update', ingestContacts);
-  sock.ev.on('chats.upsert', ingestChats);
-  sock.ev.on('chats.update', ingestChats);
-  sock.ev.on('messaging-history.set', ({ chats, contacts }) => {
-    // Metadata only — never auto-ingest historical message bodies from non-allowlisted chats
+  sock.ev.on('chats.upsert', (chats) => ingestChats(chats));
+  sock.ev.on('chats.update', (chats) => ingestChats(chats));
+  sock.ev.on('messaging-history.set', ({ chats, contacts, messages, syncType }) => {
+    // Metadata only — NEVER store historical message bodies/media; only harvest LIDs,
+    // contact display names, and real last-activity timestamps for chat_directory.
+    const contactNames = new Map();
+    for (const c of contacts || []) {
+      const id = normalizeJid(c.id || '');
+      const lid = normalizeJid(c.lid || '');
+      const phoneJid = normalizeJid(c.phoneNumber || '');
+      if (lid && id.endsWith('@s.whatsapp.net')) db.upsertLidMap(lid, id);
+      if (id.endsWith('@lid') && phoneJid) db.upsertLidMap(id, phoneJid);
+      const name = c.name || c.notify || c.verifiedName || null;
+      if (name) {
+        if (id) contactNames.set(id, name);
+        if (lid) contactNames.set(lid, name);
+        if (phoneJid) contactNames.set(phoneJid, name);
+      }
+    }
+
+    const latestTsMap = new Map();
+    const fallbackPushNames = new Map();
+    for (const m of messages || []) {
+      const rawRemote = m?.key?.remoteJid;
+      if (!rawRemote || rawRemote === 'status@broadcast' || rawRemote.endsWith('@newsletter')) continue;
+      const rawAlt = m?.key?.remoteJidAlt || m?.key?.senderPn || null;
+      const { canonicalJid } = db.resolveCanonicalJid(rawRemote, rawAlt);
+      const ts = getMessageTimestampSec(m);
+      if (ts > (latestTsMap.get(canonicalJid) || 0)) {
+        latestTsMap.set(canonicalJid, ts);
+      }
+      if (!canonicalJid.endsWith('@g.us') && !m.key?.fromMe && m.pushName && !fallbackPushNames.has(canonicalJid)) {
+        fallbackPushNames.set(canonicalJid, m.pushName);
+      }
+    }
+
+    ingestChats(chats, contactNames, latestTsMap);
+
+    // Ensure any chat that had messages in bootstrap history (even if omitted from chats[]) has its timestamp
+    for (const [jid, ts] of latestTsMap.entries()) {
+      db.upsertChatDirectory({
+        jid,
+        displayName: contactNames.get(jid) || fallbackPushNames.get(jid) || null,
+        lastSeenAt: ts,
+      });
+    }
+
     ingestContacts(contacts);
-    ingestChats(chats);
+    logger.info(
+      {
+        syncType,
+        chatsCount: (chats || []).length,
+        contactsCount: (contacts || []).length,
+        messagesTimestampScanned: (messages || []).length,
+      },
+      'Processed passive history metadata sync'
+    );
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
