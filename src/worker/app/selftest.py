@@ -70,7 +70,7 @@ def main() -> int:
 
     # 5. Embeddings check (768-dim + L2 normalization)
     try:
-        vecs = client.embed_documents(["Prueba de búsqueda híbrida en español e inglés para bomba de agua."])
+        vecs = client.embed_documents(["Hybrid search smoke test in English and Spanish for calendar reminders."])
         v = vecs[0]
         norm = math.sqrt(sum(x * x for x in v))
         if len(v) != cfg.embedding_dim:

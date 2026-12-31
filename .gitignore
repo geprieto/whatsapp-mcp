@@ -12,8 +12,9 @@ backups/
 *.db-shm
 *.sqlite*
 
-# Personal allowlist (keep only allowlist.example.json in git)
+# Personal allowlist & local planning notes (keep only allowlist.example.json in git)
 config/allowlist.json
+implementation_plan.md
 
 # Exports / temporary files
 exports/

@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
-# Install the restricted whatsapp-allowlist-ctl wrapper, sudoers rule, agyadmin skills,
-# and optional settings.json permission rule on Gollum.
-# Usage: sudo bash /srv/whatsapp-mcp/scripts/wire-allowlist-ctl.sh
+# Install the restricted whatsapp-allowlist-ctl wrapper, sudoers rule, agent skills,
+# and optional settings.json permission rules.
+#
+# Optional environment overrides:
+#   REPO_DIR=/srv/whatsapp-mcp
+#   ADMIN_USER=<stack owner user, defaults to $SUDO_USER>
+#   AGENT_USER=agyadmin
+#   AGENT_SERVICE=antigravity-cli-daemon.service
+#
+# Usage: sudo [ADMIN_USER=owner] [AGENT_USER=agent] bash /srv/whatsapp-mcp/scripts/wire-allowlist-ctl.sh
 set -euo pipefail
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -9,21 +16,30 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-REPO_DIR="/srv/whatsapp-mcp"
-AGY_USER="agyadmin"
-AGY_UID="$(id -u "${AGY_USER}")"
-AGY_CFG_DIR="/home/${AGY_USER}/.gemini/config"
+REPO_DIR="${REPO_DIR:-/srv/whatsapp-mcp}"
+ADMIN_USER="${ADMIN_USER:-${SUDO_USER:-}}"
+AGENT_USER="${AGENT_USER:-agyadmin}"
+AGENT_SERVICE="${AGENT_SERVICE:-antigravity-cli-daemon.service}"
+
+if [[ -z "${ADMIN_USER}" || "${ADMIN_USER}" == "root" ]]; then
+  echo "Set ADMIN_USER=<stack-owner-username> (or run via sudo from your non-root account)." >&2
+  exit 1
+fi
+
+AGENT_UID="$(id -u "${AGENT_USER}")"
+AGENT_HOME="$(getent passwd "${AGENT_USER}" | cut -d: -f6)"
+AGENT_CFG_DIR="${AGENT_HOME}/.gemini/config"
 WRAPPER_DST="/usr/local/sbin/whatsapp-allowlist-ctl"
-SUDOERS_DST="/etc/sudoers.d/agyadmin-whatsapp-allowlist"
+SUDOERS_DST="/etc/sudoers.d/${AGENT_USER}-whatsapp-allowlist"
 
 echo "==> 1. Install root-owned wrapper ${WRAPPER_DST} (0755 root:root)"
 install -m 0755 -o root -g root "${REPO_DIR}/scripts/whatsapp-allowlist-ctl" "${WRAPPER_DST}"
 
 echo "==> 2. Install & validate least-privilege sudoers rule (${SUDOERS_DST})"
 TMP_SUDOERS="$(mktemp)"
-cat >"${TMP_SUDOERS}" <<'EOF'
-# Allow agyadmin to manage ONLY /srv/whatsapp-mcp/config/allowlist.json via the validated wrapper
-agyadmin ALL=(geprieto) NOPASSWD: /usr/local/sbin/whatsapp-allowlist-ctl
+cat >"${TMP_SUDOERS}" <<EOF
+# Allow ${AGENT_USER} to manage ONLY ${REPO_DIR}/config/allowlist.json via the validated wrapper
+${AGENT_USER} ALL=(${ADMIN_USER}) NOPASSWD: ${WRAPPER_DST}
 EOF
 chmod 0440 "${TMP_SUDOERS}"
 visudo -cf "${TMP_SUDOERS}"
@@ -31,40 +47,43 @@ mv -f "${TMP_SUDOERS}" "${SUDOERS_DST}"
 chown root:root "${SUDOERS_DST}"
 chmod 0440 "${SUDOERS_DST}"
 
-echo "==> 3. Install/update agyadmin skills (whatsapp-calendar-assistant + whatsapp-contacts-admin)"
+echo "==> 3. Install/update agent skills (whatsapp-calendar-assistant + whatsapp-contacts-admin)"
 for skill in whatsapp-calendar-assistant whatsapp-contacts-admin; do
-  mkdir -p "${AGY_CFG_DIR}/skills/${skill}"
-  install -m 0644 -o "${AGY_USER}" -g "${AGY_USER}" \
+  mkdir -p "${AGENT_CFG_DIR}/skills/${skill}"
+  sed "s|__ADMIN_USER__|${ADMIN_USER}|g" \
     "${REPO_DIR}/scripts/agy/skills/${skill}/SKILL.md" \
-    "${AGY_CFG_DIR}/skills/${skill}/SKILL.md"
-  chown "${AGY_USER}:${AGY_USER}" "${AGY_CFG_DIR}/skills/${skill}"
+    >"${AGENT_CFG_DIR}/skills/${skill}/SKILL.md"
+  chown "${AGENT_USER}:${AGENT_USER}" "${AGENT_CFG_DIR}/skills/${skill}" "${AGENT_CFG_DIR}/skills/${skill}/SKILL.md"
+  chmod 0644 "${AGENT_CFG_DIR}/skills/${skill}/SKILL.md"
 done
-chown "${AGY_USER}:${AGY_USER}" "${AGY_CFG_DIR}/skills"
+chown "${AGENT_USER}:${AGENT_USER}" "${AGENT_CFG_DIR}/skills"
 
-echo "==> 4. Update agyadmin settings.json permission rules (if present)"
-SETTINGS_FILE="${AGY_CFG_DIR}/settings.json"
+echo "==> 4. Update ${AGENT_USER} settings.json permission rules (if present)"
+SETTINGS_FILE="${AGENT_CFG_DIR}/settings.json"
 if [[ -f "${SETTINGS_FILE}" ]]; then
   cp -a "${SETTINGS_FILE}" "${SETTINGS_FILE}.bak.$(date +%Y%m%d%H%M%S)"
-  SETTINGS_FILE="${SETTINGS_FILE}" python3 - <<'PY'
+  SETTINGS_FILE="${SETTINGS_FILE}" ADMIN_USER="${ADMIN_USER}" WRAPPER_DST="${WRAPPER_DST}" python3 - <<'PY'
 import json, os, pathlib
 
 p = pathlib.Path(os.environ["SETTINGS_FILE"])
+admin_user = os.environ["ADMIN_USER"]
+wrapper = os.environ["WRAPPER_DST"]
 data = json.loads(p.read_text(encoding="utf-8"))
 perms = data.get("permissions")
 if isinstance(perms, dict):
     allow = perms.setdefault("allow", [])
     ask = perms.setdefault("ask", [])
-    # Allow read/label/alias commands seamlessly; gate add/remove with explicit confirmation
+    prefix = f"sudo -u {admin_user} {wrapper}"
     want_allow = [
-        "Bash(sudo -u geprieto /usr/local/sbin/whatsapp-allowlist-ctl list*)",
-        "Bash(sudo -u geprieto /usr/local/sbin/whatsapp-allowlist-ctl label *)",
-        "Bash(sudo -u geprieto /usr/local/sbin/whatsapp-allowlist-ctl alias-add *)",
-        "Bash(sudo -u geprieto /usr/local/sbin/whatsapp-allowlist-ctl alias-set *)",
-        "Bash(sudo -u geprieto /usr/local/sbin/whatsapp-allowlist-ctl alias-remove *)",
+        f"Bash({prefix} list*)",
+        f"Bash({prefix} label *)",
+        f"Bash({prefix} alias-add *)",
+        f"Bash({prefix} alias-set *)",
+        f"Bash({prefix} alias-remove *)",
     ]
     want_ask = [
-        "Bash(sudo -u geprieto /usr/local/sbin/whatsapp-allowlist-ctl add *)",
-        "Bash(sudo -u geprieto /usr/local/sbin/whatsapp-allowlist-ctl remove *)",
+        f"Bash({prefix} add *)",
+        f"Bash({prefix} remove *)",
     ]
     changed = False
     for rule in want_allow:
@@ -83,29 +102,29 @@ if isinstance(perms, dict):
 else:
     print("    settings.json has no top-level 'permissions' dict; leaving unchanged (sudoers handles enforcement)")
 PY
-  chown "${AGY_USER}:${AGY_USER}" "${SETTINGS_FILE}"
+  chown "${AGENT_USER}:${AGENT_USER}" "${SETTINGS_FILE}"
   chmod 0600 "${SETTINGS_FILE}"
 fi
 
-echo "==> 5. Verify wrapper works as agyadmin AND whatsapp.db remains unreadable"
-sudo -u "${AGY_USER}" sudo -n -u geprieto "${WRAPPER_DST}" list | head -n 6
-if sudo -u "${AGY_USER}" head -c 16 "${REPO_DIR}/data/db/whatsapp.db" >/dev/null 2>&1; then
-  echo "ERROR: ${AGY_USER} can read whatsapp.db!" >&2
+echo "==> 5. Verify wrapper works as ${AGENT_USER} AND whatsapp.db remains unreadable"
+sudo -u "${AGENT_USER}" sudo -n -u "${ADMIN_USER}" "${WRAPPER_DST}" list | head -n 6
+if sudo -u "${AGENT_USER}" head -c 16 "${REPO_DIR}/data/db/whatsapp.db" >/dev/null 2>&1; then
+  echo "ERROR: ${AGENT_USER} can read whatsapp.db!" >&2
   exit 1
 else
-  echo "    OK: ${AGY_USER} still denied direct access to whatsapp.db"
+  echo "    OK: ${AGENT_USER} still denied direct access to whatsapp.db"
 fi
 
-echo "==> 6. Restart antigravity-cli-daemon.service for ${AGY_USER}"
-sudo -u "${AGY_USER}" \
-  XDG_RUNTIME_DIR="/run/user/${AGY_UID}" \
-  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${AGY_UID}/bus" \
-  systemctl --user restart antigravity-cli-daemon.service
+echo "==> 6. Restart ${AGENT_SERVICE} for ${AGENT_USER}"
+sudo -u "${AGENT_USER}" \
+  XDG_RUNTIME_DIR="/run/user/${AGENT_UID}" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${AGENT_UID}/bus" \
+  systemctl --user restart "${AGENT_SERVICE}"
 
 sleep 2
-sudo -u "${AGY_USER}" \
-  XDG_RUNTIME_DIR="/run/user/${AGY_UID}" \
-  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${AGY_UID}/bus" \
-  systemctl --user is-active antigravity-cli-daemon.service
+sudo -u "${AGENT_USER}" \
+  XDG_RUNTIME_DIR="/run/user/${AGENT_UID}" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${AGENT_UID}/bus" \
+  systemctl --user is-active "${AGENT_SERVICE}"
 
-echo "==> Done! Gollum-admin can now manage contact aliases and allowlist safely via skills."
+echo "==> Done! ${AGENT_USER} can now manage contact aliases and allowlist safely via skills."

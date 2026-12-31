@@ -2,9 +2,9 @@
 
 Usage:
   docker compose exec ai-worker python -m app.import_whatsapp_export \\
-      --chat-jid 56912345678@s.whatsapp.net \\
+      --chat-jid 15551234567@s.whatsapp.net \\
       --file /path/to/WhatsApp_Chat.zip \\
-      --my-name "Gabriel"
+      --my-name "Your Name"
 """
 
 from __future__ import annotations

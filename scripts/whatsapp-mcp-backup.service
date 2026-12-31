@@ -4,9 +4,10 @@ After=local-fs.target
 
 [Service]
 Type=oneshot
-User=geprieto
-Group=geprieto
-Environment=TZ=America/Santiago
-ExecStart=/srv/whatsapp-mcp/scripts/backup-db.sh
+User=__ADMIN_USER__
+Group=__ADMIN_GROUP__
+Environment=REPO_DIR=__REPO_DIR__
+Environment=TZ=__TZ__
+ExecStart=__REPO_DIR__/scripts/backup-db.sh
 Nice=19
 IOSchedulingClass=idle

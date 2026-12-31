@@ -1,17 +1,8 @@
 # Custom transcription vocabulary (up to 1,000 terms, one per line; lines starting with # are ignored).
 # Best accuracy is typically achieved with <= 100 high-signal proper nouns, local places, and technical terms.
-# Note: Only used with gemini-transcribe-1 (incompatible with diarization/word timestamps, which are disabled).
+# Note: Used with gemini-transcribe-1 (incompatible with diarization/word timestamps, which are disabled).
 
-# Examples (edit for your contacts, locations, and domain):
-Santiago
-Las Condes
-Vitacura
-Providencia
-La Serena
-Coquimbo
-LCO
-Las Campanas
-Gollum
+# Add your own contacts, neighborhoods, venues, or domain jargon below:
 Home Assistant
-Starlink
-UniFi
+Kubernetes
+BigQuery

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Restricted least-privilege allowlist & alias manager for Gollum-admin (agyadmin).
+"""Restricted least-privilege allowlist & alias manager for a dedicated AI agent user.
 
 Installed at /usr/local/sbin/whatsapp-allowlist-ctl (0755 root:root) and invoked via:
-  sudo -u geprieto /usr/local/sbin/whatsapp-allowlist-ctl <subcommand> ...
+  sudo -u <stack-owner> /usr/local/sbin/whatsapp-allowlist-ctl <subcommand> ...
 
 Security invariants:
   - Only touches /srv/whatsapp-mcp/config/allowlist.json (never DB, .env, or baileys_auth).
@@ -118,7 +118,7 @@ def save_config(cfg: dict) -> None:
             ro_gid = grp.getgrnam(RO_GROUP_NAME).gr_gid
             os.chown(tmp_path, -1, ro_gid)
         except (KeyError, PermissionError):
-            # Directory setgid (2750 geprieto:wa-mcp-ro) already sets group 1002
+            # Directory setgid (2750 <owner>:wa-mcp-ro) already sets group 1002
             pass
         os.replace(tmp_path, ALLOWLIST_PATH)
     except Exception:

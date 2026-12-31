@@ -123,10 +123,10 @@ Designed to coexist safely alongside other home-lab services (such as Home Assis
 │   ├── worker/                   # ai-worker: Python 3.12 + Gemini STT, 768d embeddings, export backfill, 4h event digest
 │   └── mcp/                      # wa-mcp: Python 3.12 + mcp v2 read-only Streamable HTTP server
 └── scripts/
-    ├── gollum-setup.sh           # Host prep helper (creates UID 1002 user, strict perms, optional zram & backup timer)
+    ├── host-setup.sh             # Host prep helper (creates UID 1002 user, strict perms, optional zram & backup timer)
     ├── backup-db.sh              # Daily WAL-safe sqlite3 .backup + integrity check + 14-day retention
-    ├── whatsapp-mcp-backup.*     # systemd service & timer units
-    ├── wire-agyadmin.sh          # Wires whatsapp-readonly MCP + assistant skill into an agent user
+    ├── whatsapp-mcp-backup.*     # systemd service & timer templates
+    ├── wire-agent.sh             # Wires whatsapp-readonly MCP + assistant skill into a dedicated agent user
     ├── wire-calendar.sh          # Installs Node 22 + @cocal/google-calendar-mcp + SSH-tunneled OAuth
     ├── whatsapp-allowlist-ctl    # Restricted root-owned CLI for safe remote alias/allowlist edits
     ├── wire-allowlist-ctl.sh     # Installs wrapper, visudo-checked sudoers rule & agent skills
@@ -150,8 +150,8 @@ git clone <your-repo-url> /srv/whatsapp-mcp
 cd /srv/whatsapp-mcp
 
 # Creates wa-mcp-ro (UID/GID 1002), applies strict permissions, copies .env & fail-closed allowlist.json.
-# Note: Review ADMIN_USER / AGY_USER at the top of scripts/*.sh if your host uses different usernames.
-sudo bash scripts/gollum-setup.sh --install-zram --install-backup-timer
+# Supports optional env overrides: ADMIN_USER, REPO_DIR, TZ
+sudo TZ=UTC bash scripts/host-setup.sh --install-zram --install-backup-timer
 ```
 
 ### Step 2 — Configure `.env`
@@ -218,7 +218,7 @@ Point any MCP client (Antigravity `agy`, Claude Desktop/Code, etc.) to `http://1
   }
 }
 ```
-*(If using `agy` with a dedicated agent user, see `scripts/wire-agyadmin.sh`, `scripts/wire-calendar.sh`, and `scripts/wire-allowlist-ctl.sh`.)*
+*(If using `agy` with a dedicated agent user, see `scripts/wire-agent.sh`, `scripts/wire-calendar.sh`, and `scripts/wire-allowlist-ctl.sh` — all support `AGENT_USER=...` and `ADMIN_USER=...` overrides.)*
 
 ### Step 6 — Optional: Enable Periodic Calendar Event Digest Emails
 Add SMTP settings to `.env`:

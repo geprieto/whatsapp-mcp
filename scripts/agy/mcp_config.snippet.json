@@ -1,8 +1,5 @@
 {
   "mcpServers": {
-    "homeassistant": {
-      "_comment": "Keep your existing http://127.0.0.1:8123/api/mcp entry unchanged"
-    },
     "whatsapp-readonly": {
       "url": "http://127.0.0.1:8765/mcp",
       "headers": {
@@ -10,10 +7,10 @@
       }
     },
     "google-calendar": {
-      "command": "npx",
-      "args": ["-y", "@cocal/google-calendar-mcp"],
+      "command": "google-calendar-mcp",
+      "args": [],
       "env": {
-        "GOOGLE_OAUTH_CREDENTIALS": "/home/agyadmin/.config/google-calendar-mcp/gcp-oauth.keys.json"
+        "GOOGLE_OAUTH_CREDENTIALS": "/home/<agent-user>/.config/google-calendar-mcp/gcp-oauth.keys.json"
       }
     }
   }

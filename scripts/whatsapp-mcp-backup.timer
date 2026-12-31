@@ -1,8 +1,8 @@
 [Unit]
-Description=Run whatsapp-mcp daily SQLite backup at 03:30 America/Santiago
+Description=Run whatsapp-mcp daily SQLite backup at 03:30
 
 [Timer]
-OnCalendar=*-*-* 03:30:00 America/Santiago
+OnCalendar=*-*-* 03:30:00 __TZ__
 Persistent=true
 RandomizedDelaySec=120
 

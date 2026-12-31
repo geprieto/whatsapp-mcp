@@ -23,8 +23,8 @@ def create_app(cfg: MCPConfig):
         name="whatsapp-readonly",
         instructions=(
             "Strictly read-only access to allowlisted WhatsApp messages, voice-note transcripts, "
-            "and media metadata indexed on Gollum. Always resolve contact/group names via list_chats "
-            "first, use hybrid_search for Spanish/English conceptual lookups, and expand context with "
+            "and media metadata. Always resolve contact/group names via list_chats "
+            "first, use hybrid_search for conceptual lookups, and expand context with "
             "get_chat_history(around_message_id=...)."
         ),
     )

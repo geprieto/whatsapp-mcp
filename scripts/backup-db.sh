@@ -2,10 +2,12 @@
 # Daily WAL-safe SQLite backup for whatsapp-mcp (DB ONLY — never backs up .env or baileys_auth).
 set -euo pipefail
 
-DB_PATH="/srv/whatsapp-mcp/data/db/whatsapp.db"
-BACKUP_DIR="/srv/whatsapp-mcp/backups"
-RETENTION_DAYS=14
-STAMP="$(TZ=America/Santiago date +%F)"
+REPO_DIR="${REPO_DIR:-/srv/whatsapp-mcp}"
+DB_PATH="${DB_PATH:-${REPO_DIR}/data/db/whatsapp.db}"
+BACKUP_DIR="${BACKUP_DIR:-${REPO_DIR}/backups}"
+RETENTION_DAYS="${RETENTION_DAYS:-14}"
+BACKUP_TZ="${TZ:-UTC}"
+STAMP="$(TZ="${BACKUP_TZ}" date +%F)"
 OUT_FILE="${BACKUP_DIR}/wa-${STAMP}.db"
 TMP_FILE="${OUT_FILE}.tmp"
 
@@ -31,7 +33,7 @@ fi
 chmod 0600 "${TMP_FILE}"
 mv -f "${TMP_FILE}" "${OUT_FILE}"
 
-# Retain last 14 days locally
+# Retain last N days locally
 find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'wa-*.db' -mtime +"${RETENTION_DAYS}" -delete
 
 echo "Backup OK: ${OUT_FILE} ($(du -h "${OUT_FILE}" | cut -f1))"

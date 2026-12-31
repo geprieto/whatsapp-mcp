@@ -188,11 +188,11 @@ def build_ics_attachment(ev: CalendarCandidate, tz_name: str = "America/Santiago
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//Gollum WhatsApp Hub//Calendar Digest//EN",
+        "PRODID:-//whatsapp-mcp//Calendar Digest//EN",
         "CALSCALE:GREGORIAN",
         "METHOD:PUBLISH",
         "BEGIN:VEVENT",
-        f"UID:{uid_hash}@gollum.whatsapp-mcp.local",
+        f"UID:{uid_hash}@whatsapp-mcp.local",
         f"DTSTAMP:{dtstamp}",
     ]
 
@@ -337,12 +337,12 @@ def build_digest_email(
     <div style="margin-bottom:14px;">
       <h1 style="margin:0 0 4px 0;font-size:20px;color:#111;">WhatsApp → Google Calendar</h1>
       <div style="color:#5f6368;font-size:13px;">
-        {count} evento(s) detectado(s) en tus chats permitidos en Gollum. Toca el botón para revisar y guardar en Google Calendar, o abre el archivo <code>.ics</code> adjunto en tu teléfono.
+        {count} evento(s) detectado(s) en tus chats permitidos. Toca el botón para revisar y guardar en Google Calendar, o abre el archivo <code>.ics</code> adjunto en tu teléfono.
       </div>
     </div>
     {''.join(html_cards)}
     <div style="color:#80868b;font-size:12px;text-align:center;margin-top:12px;">
-      Generado localmente por Gollum (ai-worker) · Zona horaria: {html.escape(tz_name)}
+      Generado localmente por whatsapp-mcp (ai-worker) · Zona horaria: {html.escape(tz_name)}
     </div>
   </div>
 </body>
@@ -639,16 +639,16 @@ def main() -> int:
         tz = ZoneInfo(cfg.tz)
         tomorrow = (datetime.now(tz) + timedelta(days=1)).replace(hour=16, minute=30, second=0, microsecond=0)
         sample = CalendarCandidate(
-            chat_jid="56992773039@s.whatsapp.net",
+            chat_jid="15550000000@s.whatsapp.net",
             chat_label="Message Yourself (Test)",
-            title="Prueba Gollum: Revisión bomba de agua",
+            title="Test Event: Calendar Digest Check",
             start_iso=tomorrow.strftime("%Y-%m-%dT%H:%M:%S"),
             end_iso=(tomorrow + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S"),
             is_all_day=False,
             time_assumed=False,
-            location="Casa",
-            description="Correo de prueba para verificar el botón 'Agregar a Google Calendar' y el archivo .ics adjunto en teléfono y laptop.",
-            source_quote="Mañana a las 16:30 viene el técnico a revisar la bomba de agua en la casa",
+            location="Home Office",
+            description="Test email to verify the 'Add to Google Calendar' button and attached .ics file on phone and laptop.",
+            source_quote="Tomorrow at 16:30 let's meet at the home office to review the project",
             source_message_ids=[],
             confidence="high",
         )
